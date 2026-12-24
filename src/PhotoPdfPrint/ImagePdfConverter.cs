@@ -94,25 +94,51 @@ internal static class ImagePdfConverter
             }
         }
 
-        AppPaths.EnsureOutputDir();
-        string safeBase = SanitizeFileName(title);
-        string outputPath = BuildUniquePath(AppPaths.OutputDir, safeBase);
-        string tmpPath = outputPath + ".tmp";
+        // Decide where to write: fixed folder, or next to the source document, or the default Documents folder.
+        string cleanedTitle = SourceFileLocator.CleanTitle(title);
+        string nameForFile = cleanedTitle;
+        string ext = Path.GetExtension(nameForFile);
+        if (!string.IsNullOrEmpty(ext) && SourceFileLocator.IsKnownDocumentExtension(ext))
+            nameForFile = Path.GetFileNameWithoutExtension(nameForFile);
+        string safeBase = SanitizeFileName(nameForFile);
+        string primaryDir = OutputResolver.Resolve(title, config);
+        bool fixedFolder = AppPaths.NormalizeFolder(config.OutputDir) != null;
 
-        try
+        string? outputPath = TryWriteToDirectory(primaryDir, pages, dpi, title, safeBase);
+        if (outputPath == null && !string.Equals(primaryDir, AppPaths.DefaultOutputDir, StringComparison.OrdinalIgnoreCase))
         {
-            PdfImageWriter.Write(tmpPath, pages, dpi, title);
-            File.Move(tmpPath, outputPath, overwrite: false);
+            Logger.Warn($"Could not write to '{primaryDir}', falling back to '{AppPaths.DefaultOutputDir}'.");
+            outputPath = TryWriteToDirectory(AppPaths.DefaultOutputDir, pages, dpi, title, safeBase);
         }
-        catch
-        {
-            TryDelete(tmpPath);
-            throw;
-        }
+        if (outputPath == null)
+            throw new IOException($"无法写入输出文件夹：{primaryDir}");
+
+        string basis = fixedFolder ? "fixed-folder" : (string.Equals(Path.GetDirectoryName(outputPath), AppPaths.DefaultOutputDir, StringComparison.OrdinalIgnoreCase) ? "default-fallback" : "source-folder");
+        Logger.Info($"Output folder decided: {Path.GetDirectoryName(outputPath)} ({basis})");
 
         long size = new FileInfo(outputPath).Length;
         sw.Stop();
         return new ConvertResult(outputPath, pages.Count, size, sw.Elapsed.TotalSeconds, title);
+    }
+
+    private static string? TryWriteToDirectory(string dir, List<PdfImageWriter.PageImage> pages, double dpi, string title, string safeBase)
+    {
+        string? tmpPath = null;
+        try
+        {
+            Directory.CreateDirectory(dir);
+            string outputPath = BuildUniquePath(dir, safeBase);
+            tmpPath = outputPath + ".tmp";
+            PdfImageWriter.Write(tmpPath, pages, dpi, title);
+            File.Move(tmpPath, outputPath, overwrite: false);
+            return outputPath;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Logger.Warn($"Write to '{dir}' failed: {ex.GetType().Name}: {ex.Message}");
+            if (tmpPath != null) TryDelete(tmpPath);
+            return null;
+        }
     }
 
     private static (int Width, int Height) ReadPngSize(byte[] png)

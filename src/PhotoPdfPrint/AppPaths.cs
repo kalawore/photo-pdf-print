@@ -12,20 +12,18 @@ internal static class AppPaths
 
     public static string IncomingDir => Path.Combine(BaseDir, "incoming");
 
-    /// <summary>Must match the printer's local port path (install.ps1 / uninstall.ps1 use the same path).</summary>
+    /// <summary>Must match the printer's local port path (the installer creates the same path).</summary>
     public static string IncomingFile => Path.Combine(IncomingDir, "job.pdf");
 
     public static string WorkDir => Path.Combine(BaseDir, "work");
     public static string LogDir => Path.Combine(BaseDir, "logs");
     public static string LogFile => Path.Combine(LogDir, "app.log");
     public static string ConfigFile => Path.Combine(BaseDir, "config.json");
+    public static string LastSavedFile => Path.Combine(BaseDir, "last-saved.json");
 
-    /// <summary>Default output folder: "Documents\Photo PDF Print".</summary>
+    /// <summary>Default / fallback output folder: "Documents\Photo PDF Print".</summary>
     public static string DefaultOutputDir { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), DefaultOutputFolderName);
-
-    /// <summary>Where finished image PDFs are stored. Can be overridden through config.json / the settings window.</summary>
-    public static string OutputDir { get; private set; } = DefaultOutputDir;
 
     public static void EnsureDirs()
     {
@@ -35,25 +33,20 @@ internal static class AppPaths
         Directory.CreateDirectory(LogDir);
     }
 
-    public static void EnsureOutputDir() => Directory.CreateDirectory(OutputDir);
+    public static void EnsureDefaultOutputDir() => Directory.CreateDirectory(DefaultOutputDir);
 
-    public static void ApplyConfig(AppConfig config)
+    /// <summary>Expands environment variables and normalises a user supplied folder; returns null when unusable.</summary>
+    public static string? NormalizeFolder(string? folder)
     {
-        string? custom = config.OutputDir?.Trim();
-        if (string.IsNullOrEmpty(custom))
-        {
-            OutputDir = DefaultOutputDir;
-            return;
-        }
-
+        if (string.IsNullOrWhiteSpace(folder)) return null;
         try
         {
-            string expanded = Environment.ExpandEnvironmentVariables(custom);
-            OutputDir = Path.GetFullPath(expanded);
+            string expanded = Environment.ExpandEnvironmentVariables(folder.Trim());
+            return Path.GetFullPath(expanded);
         }
         catch
         {
-            OutputDir = DefaultOutputDir;
+            return null;
         }
     }
 }

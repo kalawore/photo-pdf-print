@@ -1,12 +1,13 @@
 param(
     [string]$Configuration = 'Release',
-    [string]$Version = '1.1.0',
+    [string]$Version = '2.0.0',
     [string]$OutputDir = ''
 )
 
-# Builds the tray app, the UAC bootstrapper and assembles the distributable package:
-#   dist\app\PhotoPdfPrint.exe, dist\PhotoPdfPrintSetup.exe, installer scripts, README.md
-#   dist\PhotoPdfPrint-<Version>-win-x64.zip
+# Builds the single-file installer:
+#   1. publishes the PhotoPdfPrint app (single-file exe)
+#   2. compresses it and embeds it into PhotoPdfPrintSetup (installer / uninstaller, single exe)
+#   3. writes dist\PhotoPdfPrintSetup.exe and dist\PhotoPdfPrint-Setup-<Version>.exe
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -18,44 +19,42 @@ $buildDir = Join-Path $repoRoot '.build'
 if ([System.IO.Directory]::Exists($buildDir)) { [System.IO.Directory]::Delete($buildDir, $true) }
 $appOut = Join-Path $buildDir 'app'
 $setupOut = Join-Path $buildDir 'setup'
-$pkgName = "PhotoPdfPrint-$Version-win-x64"
-$pkgDir = Join-Path $buildDir $pkgName
-foreach ($d in @($appOut, $setupOut, (Join-Path $pkgDir 'app'))) {
+$payloadDir = Join-Path $repoRoot 'src\PhotoPdfPrint.Setup\Payload'
+foreach ($d in @($appOut, $setupOut, $payloadDir)) {
     [void][System.IO.Directory]::CreateDirectory($d)
 }
 
 Write-Host "==> Publishing PhotoPdfPrint $Version"
 & dotnet publish (Join-Path $repoRoot 'src\PhotoPdfPrint\PhotoPdfPrint.csproj') -c $Configuration -r win-x64 --self-contained false -p:PublishSingleFile=true ("-p:Version=" + $Version) -o $appOut --nologo -v q
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish (app) failed with exit code $LASTEXITCODE" }
+$appExe = Join-Path $appOut 'PhotoPdfPrint.exe'
+if (-not (Test-Path -LiteralPath $appExe)) { throw "app publish did not produce $appExe" }
 
-Write-Host '==> Publishing PhotoPdfPrintSetup bootstrapper'
+Write-Host '==> Compressing payload'
+Add-Type -AssemblyName System.IO.Compression
+$gzPath = Join-Path $payloadDir 'PhotoPdfPrint.exe.gz'
+$in = [System.IO.File]::OpenRead($appExe)
+$out = [System.IO.File]::Create($gzPath)
+$gz = New-Object System.IO.Compression.GZipStream($out, [System.IO.Compression.CompressionLevel]::Optimal)
+try { $in.CopyTo($gz) } finally { $gz.Dispose(); $out.Dispose(); $in.Dispose() }
+Write-Host ("    payload: {0:N0} bytes compressed from {1:N0} bytes" -f (Get-Item -LiteralPath $gzPath).Length, (Get-Item -LiteralPath $appExe).Length)
+
+Write-Host '==> Publishing PhotoPdfPrintSetup installer'
 & dotnet publish (Join-Path $repoRoot 'src\PhotoPdfPrint.Setup\PhotoPdfPrint.Setup.csproj') -c $Configuration -r win-x64 --self-contained false -p:PublishSingleFile=true ("-p:Version=" + $Version) -o $setupOut --nologo -v q
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish (setup) failed with exit code $LASTEXITCODE" }
+$setupExe = Join-Path $setupOut 'PhotoPdfPrintSetup.exe'
+if (-not (Test-Path -LiteralPath $setupExe)) { throw "setup publish did not produce $setupExe" }
 
-Write-Host '==> Assembling package'
-Copy-Item -LiteralPath (Join-Path $appOut 'PhotoPdfPrint.exe') -Destination (Join-Path $pkgDir 'app\PhotoPdfPrint.exe') -Force
-Copy-Item -LiteralPath (Join-Path $setupOut 'PhotoPdfPrintSetup.exe') -Destination (Join-Path $pkgDir 'PhotoPdfPrintSetup.exe') -Force
-foreach ($f in @('install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd')) {
-    Copy-Item -LiteralPath (Join-Path $repoRoot ('installer\' + $f)) -Destination (Join-Path $pkgDir $f) -Force
-}
-Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination (Join-Path $pkgDir 'README.md') -Force
-
-# Mirror the package into the output directory (dist\) for local use
+Write-Host '==> Assembling dist'
 if ([System.IO.Directory]::Exists($OutputDir)) { [System.IO.Directory]::Delete($OutputDir, $true) }
-[void][System.IO.Directory]::CreateDirectory((Join-Path $OutputDir 'app'))
-Copy-Item -Path (Join-Path $pkgDir '*') -Destination $OutputDir -Recurse -Force
-
-$zipPath = Join-Path $OutputDir ($pkgName + '.zip')
-Compress-Archive -Path $pkgDir -DestinationPath $zipPath -Force
+[void][System.IO.Directory]::CreateDirectory($OutputDir)
+Copy-Item -LiteralPath $setupExe -Destination (Join-Path $OutputDir 'PhotoPdfPrintSetup.exe') -Force
+Copy-Item -LiteralPath $setupExe -Destination (Join-Path $OutputDir ("PhotoPdfPrint-Setup-" + $Version + ".exe")) -Force
+$readme = Join-Path $repoRoot 'README.md'
+if (Test-Path -LiteralPath $readme) { Copy-Item -LiteralPath $readme -Destination (Join-Path $OutputDir 'README.md') -Force }
 
 if ([System.IO.Directory]::Exists($buildDir)) { [System.IO.Directory]::Delete($buildDir, $true) }
 
 Write-Host ''
 Write-Host ("Done. Output: " + $OutputDir)
-Get-ChildItem -LiteralPath $OutputDir | ForEach-Object {
-    if ($_.PSIsContainer) {
-        Get-ChildItem -LiteralPath $_.FullName | ForEach-Object { Write-Host ("  {0}\{1}  ({2:N0} bytes)" -f $_.Directory.Name, $_.Name, $_.Length) }
-    } else {
-        Write-Host ("  {0}  ({1:N0} bytes)" -f $_.Name, $_.Length)
-    }
-}
+Get-ChildItem -LiteralPath $OutputDir | ForEach-Object { Write-Host ("  {0}  ({1:N0} bytes)" -f $_.Name, $_.Length) }

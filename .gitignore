@@ -5,6 +5,9 @@ obj/
 dist/
 *.zip
 
+# Generated installer payload (produced by scripts/build.ps1)
+src/PhotoPdfPrint.Setup/Payload/
+
 # IDE / user files
 .vs/
 *.user

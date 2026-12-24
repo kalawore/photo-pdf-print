@@ -19,7 +19,10 @@ internal sealed class AppConfig
     /// <summary>JPEG quality (30-100) used for the page images inside the output PDF.</summary>
     public int JpegQuality { get; set; } = DefaultQuality;
 
-    /// <summary>Optional custom output folder. Empty means "Documents\Photo PDF Print".</summary>
+    /// <summary>
+    /// Output folder. Empty means the default behaviour: save next to the source file when it can be located,
+    /// otherwise fall back to "Documents\Photo PDF Print". A non-empty value is a fixed folder.
+    /// </summary>
     public string OutputDir { get; set; } = "";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
