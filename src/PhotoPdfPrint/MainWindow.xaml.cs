@@ -195,8 +195,8 @@ public partial class MainWindow : Window
     {
         if (FastModeDesc == null) return;
         FastModeDesc.Text = _pendingFastMode
-            ? "开启后常驻隐藏预热进程（约 80 MB 内存，随登录启动），打印时约 1 秒内弹窗；关闭即完全退出。"
-            : "默认关闭：不常驻后台、不开机自启，打印时按需拉起（约 2 秒内弹窗）；开启可提速至约 1 秒。";
+            ? "常驻预热进程，随登录启动，弹窗约 1 秒。"
+            : "不常驻后台，打印时按需启动。";
         UpdateDaemonPill();
     }
 

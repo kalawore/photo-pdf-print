@@ -185,7 +185,7 @@
                                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
-                                <CheckBox x:Name="FastModeSwitch" Content="快速弹窗（常驻预热进程）"
+                                <CheckBox x:Name="FastModeSwitch" Content="快速弹窗"
                                           Style="{StaticResource WinUIToggleSwitchStyle}"
                                           Checked="FastModeSwitch_Changed" Unchecked="FastModeSwitch_Changed"/>
                                 <TextBlock x:Name="FastModeDesc" FontSize="12" Margin="0,6,0,0" TextWrapping="Wrap"
