@@ -1,6 +1,6 @@
 # Photo PDF Print
 
-**图片版 PDF 虚拟打印机（Windows）** —— 在任意程序里打印时选择 `Photo PDF Print`，内容会先被逐页渲染成高清图片，再合成一份"纯图片版 PDF"。打印完成时会**弹出保存窗口**，由你决定文件名和保存位置；程序**不常驻后台**，打印完成时由系统按需拉起一次性进程，保存或取消后即退出。
+**图片版 PDF 虚拟打印机（Windows）** —— 在任意程序里打印时选择 `Photo PDF Print`，内容会先被逐页渲染成高清图片，再合成一份"纯图片版 PDF"。点击打印后约 1.5 秒内就会**弹出保存窗口**，由你决定文件名和保存位置；程序**不常驻后台**，打印时由系统按需拉起一次性进程，保存或取消后即退出。
 
 ![platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D6)
 ![UI](https://img.shields.io/badge/UI-WinUI%20style%20%2F%20Mica-2F6BFF)
@@ -13,10 +13,10 @@
 
 ## 功能特性
 
-- **打印后弹出保存窗口**：每次打印完成后自动弹出 WinUI 风格的「保存图片版 PDF」窗口 —— 显示第 1 页缩略图、页数 / DPI / 预计大小，预填 `标题_日期_时间.pdf` 文件名和默认文件夹。可以改文件名、换保存位置（"更改…"调用系统文件夹选择器）；同名文件会先黄色提示，再点「覆盖保存」才会替换；点「取消」、右上角 × 或按 Esc 则丢弃本次打印内容，不产生任何文件。
+- **打印时立即弹出保存窗口**：计划任务监听了打印后台的早期事件（"正在缓冲 / 开始打印任务"），程序在 PDF 还没写完时就被唤起，**约 1.5 秒内**弹出 WinUI 风格的「保存图片版 PDF」窗口 —— 窗口先显示"正在读取打印内容…"，打印后台写完立刻补上 `标题_日期_时间.pdf` 文件名、第 1 页缩略图、页数 / DPI / 预计大小。可以改文件名、换保存位置（"更改…"调用系统文件夹选择器）；同名文件会先黄色提示，再点「覆盖保存」才会替换；点「取消」、右上角 × 或按 Esc 则丢弃本次打印内容，不产生任何文件。
 - **记住上次保存的位置**：保存窗口默认打开上一次保存的文件夹（首次为 `文档\Photo PDF Print`）；也可以在设置里固定一个默认文件夹。
 - **WinUI 风格界面**：Windows 11 同款 Fluent 设计 —— Mica 云母背景、圆角窗口与卡片、Segoe Fluent Icons 图标、Segoe UI Variable 字体、Windows 设置页式的"设置卡片"布局，跟随系统浅色/深色主题并采用系统强调色，支持高 DPI。
-- **默认不挂在后台**：没有托盘图标、不开机自启、没有常驻进程。打印完成后由 Windows 计划任务（事件触发器）按需启动 `PhotoPdfPrint.exe --process`，弹出保存窗口，保存（气泡提示后）或取消后自动退出。
+- **默认不挂在后台**：没有托盘图标、不开机自启、没有常驻进程。打印开始时由 Windows 计划任务（事件触发器：EventID 800 / 801 / 307）按需启动 `PhotoPdfPrint.exe --process`，弹出保存窗口，保存（气泡提示后）或取消后自动退出。
 - **点击 exe 即安装**：单个安装程序即可完成全部安装（内嵌压缩后的主程序，约 7.8 MB），自动添加打印机与端口、注册打印触发任务、创建开始菜单快捷方式与卸载入口，结束页可一键启动。再次运行即修复/重装，并自动清理旧版本残留。
 - **开始菜单应有尽有**：安装后在开始菜单创建 **Photo PDF Print**（打开程序）与 **卸载 Photo PDF Print**（卸载程序）两个快捷方式，同时在"设置 → 应用"中登记卸载项。
 - **质量可调、立即生效**：分辨率 96–600 DPI（默认 200）、JPEG 质量 30–100（默认 88）；点击"保存并应用"后下一个打印任务立即使用新参数。
@@ -30,19 +30,19 @@
 flowchart LR
     A["任意程序打印<br/>Word / Excel / 浏览器 ..."] --> B["虚拟打印机<br/>Photo PDF Print<br/>(Microsoft Print To PDF 驱动)"]
     B -->|"本地端口写入固定文件"| C["incoming\job.pdf"]
-    D["打印事件 307<br/>PrintService/Operational 日志"] -->|"计划任务按需拉起"| E["PhotoPdfPrint.exe --process<br/>(一次性进程)"]
-    C --> E
-    E --> F["弹出「保存图片版 PDF」窗口<br/>预览 · 文件名 · 保存位置"]
-    F -->|"保存"| G["逐页渲染 → JPEG → 纯图片 PDF<br/>写入所选路径"]
+    D["打印早期事件 800 / 801<br/>(307 兜底)<br/>PrintService/Operational"] -->|"计划任务按需拉起"| E["PhotoPdfPrint.exe --process<br/>(一次性进程)"]
+    E -->|"端口文件一出现<br/>立即弹窗"| F["「保存图片版 PDF」窗口<br/>读取中 → 文件名 · 预览 · 页数"]
+    C -->|"后台写完、释放文件后<br/>读标题并逐页渲染"| F
+    F -->|"保存"| G["纯图片 PDF 写入所选路径"]
     F -->|"取消 / Esc"| H["丢弃本次打印内容<br/>进程直接退出"]
 ```
 
 1. 打印机 `Photo PDF Print` 使用 Windows 自带的 **Microsoft Print To PDF** 驱动，其"本地端口"指向固定文件 `%LOCALAPPDATA%\PhotoPdfPrint\incoming\job.pdf`，打印时会安静地把矢量 PDF 写进该文件而不弹保存框。
-2. 打印完成时，Windows 打印服务会在 `Microsoft-Windows-PrintService/Operational` 日志写入 **Event ID 307**（"文档已打印"）。安装程序预先注册了带**事件触发器**的计划任务 `PhotoPdfPrint Process`：事件一到，系统立刻以当前用户身份启动 `PhotoPdfPrint.exe --process`（实测触发延迟约 0.3 秒）。
-3. 一次性进程把 `job.pdf` 重命名移入 `work` 目录（腾出端口文件给下一个任务），读取 PDF 的 `/Title` 得到文档标题；若本次触发的不是本打印机的任务（文件不存在），进程立即退出，开销可忽略。
-4. 进程随即在后台逐页渲染（`Windows.Data.Pdf` → JPEG），同时弹出保存窗口：显示首页缩略图、页数 / DPI / 预计大小，预填 `清理后的标题_日期_时间.pdf`；默认文件夹按"设置里固定的文件夹 → 上次保存的文件夹 → `文档\Photo PDF Print`"的顺序决定。
+2. 打印启动时，Windows 打印服务会依次在 `Microsoft-Windows-PrintService/Operational` 日志写入 **Event ID 800**（"Spooling job"，刚开始缓冲）、**801**（"Printing job"）和 **307**（"文档已打印"）。安装程序预先注册了带**事件触发器**的计划任务 `PhotoPdfPrint Process`（订阅 `EventID=800 or 801 or 307`）：800 事件在点击打印约 0.2 秒后就到，系统立刻以当前用户身份启动 `PhotoPdfPrint.exe --process`，让"进程启动 + 窗口创建"与"打印后台生成 PDF"并行进行。若事件来自其他打印机（本打印机端口文件 `job.pdf` 始终不出现），进程等待约 3.5 秒后静默退出。
+3. 端口文件 `job.pdf` 一出现（约点击后 0.85 秒，此时 PDF 通常还没写完），一次性进程立即弹出保存窗口（显示"正在读取打印内容…"）。打印后台写 PDF 期间会独占该文件，`File.Move` 的重命名操作会一直被拒绝，直到 PDF 写完释放（约点击后 1.2 秒）—— 因此"取走文件"这个动作天然保证了文件完整。
+4. 取到文件后进程读取 PDF 的 `/Title` 得到文档标题，窗口随即补上 `清理后的标题_日期_时间.pdf` 文件名并开始后台逐页渲染（`Windows.Data.Pdf` → JPEG），渲染完成后显示首页缩略图与 `共 N 页 · DPI · 质量 · 约 X KB`；默认文件夹按"设置里固定的文件夹 → 上次保存的文件夹 → `文档\Photo PDF Print`"的顺序决定。
 5. 点「保存」后，只含页面图片的新 PDF 以"先写临时文件再替换"的方式写入所选路径（不存在的文件夹会自动创建，同名文件需二次确认），随后气泡提示"已保存图片版 PDF：文件名（N 页）"，进程停留约 4 秒让气泡显示后完全退出。`last-saved.json` 与 `config.json` 里的 `LastSaveDir` 同步更新，主窗口"最近保存"一栏会显示它。
-6. 点「取消」/ × / Esc：本次任务文件直接删除，不写文件、不弹气泡，进程立即退出。
+6. 点「取消」/ × / Esc：本次任务文件直接删除（若 PDF 还没写完，会等它释放后删掉端口文件），不写文件、不弹气泡，进程退出。
 7. 主窗口 `PhotoPdfPrint.exe`（无参数启动）只是设置界面，**不参与打印处理**；关闭窗口即退出进程。
 
 ## 系统要求
@@ -83,7 +83,7 @@ flowchart LR
 ### 打印
 
 1. 任意程序按 `Ctrl+P`，打印机选择 **Photo PDF Print**，点击打印。
-2. 打印任务完成后约 1 秒，弹出 **「保存图片版 PDF」** 窗口：
+2. 点击打印后约 1.5 秒内弹出 **「保存图片版 PDF」** 窗口（窗口可能先显示"正在读取打印内容…"，零点几秒内自动补全文件名、页数与预览）：
    - 左侧是第 1 页缩略图；右侧显示 `共 N 页 · 200 DPI · JPEG 质量 88 · 约 X KB`（文档较大时先显示"正在生成页面图片 2/5 页…"，渲染完自动更新）；
    - **文件名**：默认 `标题_日期_时间.pdf`，主文件名已选中，直接输入即可替换；不写 `.pdf` 会自动补上，非法字符（`\ / : * ? " < > |`）会被提示拦截；
    - **保存位置**：默认是上次保存的文件夹或 `文档\Photo PDF Print`；可直接编辑，或点"更改…"用系统文件夹选择器选其他文件夹。
@@ -142,9 +142,9 @@ flowchart LR
 ├─ src/PhotoPdfPrint/                 # 主程序（C# / .NET 8 WPF）
 │  ├─ App.xaml / App.xaml.cs          # 入口：设置窗口模式 / --process 按需模式、单实例
 │  ├─ MainWindow.xaml / .xaml.cs      # WinUI 风格设置窗口
-│  ├─ SaveWindow.xaml / .xaml.cs      # 打印后弹出的「保存图片版 PDF」窗口（预览、校验、覆盖确认、后台渲染联动）
+│  ├─ SaveWindow.xaml / .xaml.cs      # 打印时弹出的「保存图片版 PDF」窗口（读取中→补全、预览、校验、覆盖确认、后台渲染联动）
 │  ├─ Styles.xaml / ThemeHelper.cs    # Fluent 控件样式、亮/暗色板、系统强调色、Mica 背景
-│  ├─ Processor.cs                    # 一次性转换：收割端口文件 → 逐个任务弹出保存窗口 → 记录 → 退出
+│  ├─ Processor.cs                    # 一次性转换：等端口文件出现（早期触发）→ 逐个任务弹出保存窗口 → 记录 → 退出
 │  ├─ ImagePdfConverter.cs            # 逐页渲染（RenderAsync）→ JPEG → 写入所选路径（WritePdf，原子替换）
 │  ├─ TitleCleaner.cs                 # 由打印任务标题生成默认文件名（去掉程序前缀/后缀与文档扩展名）
 │  ├─ PdfImageWriter.cs               # 极简图片型 PDF 写入器（DCTDecode，无字体）
@@ -167,10 +167,10 @@ flowchart LR
 需要 [.NET SDK 8.0](https://dotnet.microsoft.com/download/dotnet/8.0) 与 Windows 环境：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Version 2.1.0
+powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Version 2.2.0
 ```
 
-脚本依次完成：发布主程序单文件 exe（约 26.8 MB）→ GZip 压缩为 `src\PhotoPdfPrint.Setup\Payload\PhotoPdfPrint.exe.gz` → 作为嵌入资源发布安装程序单文件 → 在 `dist\` 输出 `PhotoPdfPrintSetup.exe` 与 `PhotoPdfPrint-Setup-2.1.0.exe`（约 7.8 MB）。`dist\`、`bin\`、`obj\`、`Payload\` 均已加入 `.gitignore`。
+脚本依次完成：发布主程序单文件 exe（约 26.8 MB）→ GZip 压缩为 `src\PhotoPdfPrint.Setup\Payload\PhotoPdfPrint.exe.gz` → 作为嵌入资源发布安装程序单文件 → 在 `dist\` 输出 `PhotoPdfPrintSetup.exe` 与 `PhotoPdfPrint-Setup-2.2.0.exe`（约 7.8 MB）。`dist\`、`bin\`、`obj\`、`Payload\` 均已加入 `.gitignore`。
 
 ### 持续集成
 
@@ -191,7 +191,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Version 2.1.0
 ## 常见问题
 
 - **打印后保存窗口没有弹出来？** 常见原因：计划任务 `PhotoPdfPrint Process` 被禁用或删除（重新运行安装程序可修复）、当前用户不在已登录的桌面会话（服务/其他会话里打印无法弹窗）、打印时选的不是 `Photo PDF Print`。可查看 `app.log` 是否有 `Processor started` 与 `-> save window`。
-- **打印后多久弹出？** 打印任务完成 → 事件触发约 0.3 秒 → 保存窗口出现；页面在后台渲染（200 DPI 约 0.2–0.4 秒/页），渲染完成后缩略图与"共 N 页 · 约 X KB"即时更新。保存后气泡提示，进程约 4 秒后退出。
+- **打印后多久弹出？** 实测点击打印到窗口出现约 1.3–1.9 秒（v2.1 平均约 2.2 秒，最慢 2.9 秒）：点击 → 约 0.2 秒打印后台发出 800 事件并创建端口文件 → 约 0.85 秒窗口已弹出（此时 PDF 还在写）→ 约 1.2 秒 PDF 写完、文件名与预览随后补齐。其中 Windows 打印后台生成 PDF 本身就要约 1 秒，这是系统驱动的固有开销。
 - **默认文件名里的时间戳是什么？** 形如 `标题_yyyyMMdd_HHmmss.pdf`，避免覆盖同名文件；标题取自打印任务文档名并去掉程序前后缀（`Microsoft Word - 报告.docx` → `报告`，`notes.txt - 记事本` → `notes`），可在窗口里直接改名。
 - **取消或误关了保存窗口还能找回吗？** 不能，取消即丢弃本次打印的临时数据，重新打印一次即可。
 - **真的有后台进程吗？** 没有常驻进程、没有托盘图标、没有开机启动项。只有打印完成后弹出保存窗口的那段时间会出现 `PhotoPdfPrint.exe --process`，保存（气泡显示完）或取消后自动退出；打开设置窗口时也只有一个普通的窗口进程，关窗即退。

@@ -10,7 +10,6 @@
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         FontFamily="Segoe UI Variable Text, Microsoft YaHei UI"
         FontSize="13"
-        Icon="Assets/app.ico"
         TextOptions.TextFormattingMode="Ideal">
 
     <WindowChrome.WindowChrome>
@@ -54,10 +53,8 @@
                                 <TextBlock x:Name="PlaceholderText" Text="正在生成…" FontSize="11" Margin="0,6,0,0" HorizontalAlignment="Center"
                                            Foreground="{DynamicResource Brush.TextTertiary}"/>
                             </StackPanel>
-                            <Border x:Name="PreviewFrame" Visibility="Collapsed" Margin="9" Background="White" CornerRadius="2">
-                                <Border.Effect>
-                                    <DropShadowEffect Color="Black" Opacity="0.20" BlurRadius="8" ShadowDepth="1" Direction="270"/>
-                                </Border.Effect>
+                            <Border x:Name="PreviewFrame" Visibility="Collapsed" Margin="9" Background="White" CornerRadius="2"
+                                    BorderBrush="{DynamicResource Brush.ControlStroke}" BorderThickness="1">
                                 <Image x:Name="PreviewImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
                             </Border>
                         </Grid>

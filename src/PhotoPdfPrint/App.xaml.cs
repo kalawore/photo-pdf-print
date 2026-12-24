@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -85,6 +86,15 @@ public partial class App : Application
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         AppPaths.EnsureDirs();
         Logger.Init();
+        try
+        {
+            TimeSpan up = DateTime.Now - Process.GetCurrentProcess().StartTime;
+            Logger.Info($"Process mode: {up.TotalMilliseconds:0} ms since process creation");
+        }
+        catch
+        {
+            // ignore
+        }
 
         bool light = ThemeHelper.IsLightTheme();
         Color accent = ThemeHelper.GetAccentColor();

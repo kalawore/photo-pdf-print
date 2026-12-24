@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -10,22 +11,29 @@ using Microsoft.Win32;
 namespace PhotoPdfPrint;
 
 /// <summary>
-/// WinUI-styled "save" window shown whenever a print job finishes. The pages are rendered in the background
-/// while the user picks a file name and folder; a preview of the first page and the page count / size are
-/// shown as soon as rendering completes. Cancel discards the job, Save writes the image-only PDF.
+/// WinUI-styled "save" window shown as soon as a print job is detected. When the trigger fired early the
+/// spooler may still be writing the PDF, so the window opens right away with a "reading" state and fills in
+/// the suggested file name, preview and page info as soon as the job file becomes available. Pages are then
+/// rendered in the background while the user picks a file name and folder. Cancel discards the job, Save
+/// writes the image-only PDF to the chosen path.
 /// </summary>
 public partial class SaveWindow : Window
 {
     private readonly bool _light;
     private readonly AppConfig _config;
-    private readonly Task<ConvertedDocument> _renderTask;
+    private readonly PendingJob _job;
     private readonly CancellationTokenSource _cts = new();
     private readonly string _initialFolder;
+    private readonly IProgress<(int Done, int Total)> _progress;
 
+    private readonly Stopwatch _sinceCtor = Stopwatch.StartNew();
+    private long _xamlMs;
+    private Task<ConvertedDocument>? _renderTask;
     private ConvertedDocument? _doc;
     private bool _busy;
     private bool _allowClose;
     private bool _renderFailed;
+    private bool _closed;
     private string _confirmedOverwrite = "";
     private string _messageKind = "";
 
@@ -35,25 +43,40 @@ public partial class SaveWindow : Window
     /// <summary>Rendered document written to <see cref="ResultPath"/>.</summary>
     internal ConvertedDocument? ResultDocument { get; private set; }
 
-    internal SaveWindow(bool light, AppConfig config, string jobPath, string suggestedFileName, string initialFolder)
+    internal SaveWindow(bool light, AppConfig config, PendingJob job, string initialFolder)
     {
         _light = light;
         _config = config;
+        _job = job;
         _initialFolder = initialFolder;
+        _progress = new Progress<(int Done, int Total)>(OnRenderProgress);
 
         InitializeComponent();
+        _xamlMs = _sinceCtor.ElapsedMilliseconds;
 
         TitleBarIcon.Source = AppIcon.CreateBitmapSource(32);
-        FileNameBox.Text = suggestedFileName;
         FolderBox.Text = initialFolder;
-        InfoText.Text = $"正在生成页面图片（{config.Dpi} DPI）…";
-
-        var progress = new Progress<(int Done, int Total)>(OnRenderProgress);
-        _renderTask = Task.Run(() => ImagePdfConverter.RenderAsync(jobPath, config, progress, _cts.Token));
-        _ = ObserveRenderAsync();
 
         Loaded += OnLoaded;
         Closing += OnClosing;
+
+        if (job.ReadyPath != null)
+        {
+            // leftover job from a previous run: the PDF is already in the work folder
+            job.HarvestedPath = job.ReadyPath;
+            string title = PdfTitleReader.TryReadTitle(job.ReadyPath) ?? "";
+            BeginJob(job.ReadyPath, TitleCleaner.BuildSuggestedFileName(title, DateTime.Now), title);
+        }
+        else
+        {
+            // early trigger: the spooler is still writing job.pdf - show the window now, fill in when ready
+            InfoText.Text = "正在读取打印内容…";
+            PlaceholderText.Text = "读取中…";
+            FileNameBox.Text = "正在读取打印内容…";
+            FileNameBox.IsEnabled = false;
+            SaveButton.IsEnabled = false;
+            _ = PreparePendingJobAsync();
+        }
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -66,10 +89,24 @@ public partial class SaveWindow : Window
         Deactivated += (_, _) => Topmost = false;
     }
 
+    protected override void OnContentRendered(EventArgs e)
+    {
+        base.OnContentRendered(e);
+        Logger.Info($"SaveWindow visible {_sinceCtor.ElapsedMilliseconds} ms after creation (XAML {_xamlMs} ms)");
+    }
+
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         Activate();
-        FileNameBox.Focus();
+        if (FileNameBox.IsEnabled)
+        {
+            FileNameBox.Focus();
+            SelectBaseName();
+        }
+    }
+
+    private void SelectBaseName()
+    {
         string name = FileNameBox.Text ?? "";
         int len = name.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ? name.Length - 4 : name.Length;
         FileNameBox.Select(0, len);
@@ -92,16 +129,63 @@ public partial class SaveWindow : Window
             e.Cancel = true;
             return;
         }
+        _closed = true;
         try { _cts.Cancel(); } catch { /* ignore */ }
     }
 
-    // ---------- rendering ----------
+    // ---------- job preparation & rendering ----------
+
+    /// <summary>Waits for the spooler to release job.pdf, takes it and fills in the suggested name.</summary>
+    private async Task PreparePendingJobAsync()
+    {
+        try
+        {
+            string incoming = _job.IncomingPath!;
+            string? jobPath = await Task.Run(() => Processor.TakeIncomingFile(incoming, _cts.Token, p => _job.HarvestedPath = p));
+            if (_closed || _cts.IsCancellationRequested) return;
+            if (jobPath == null)
+            {
+                Fail(new IOException("未能获取本次打印内容（打印任务可能已被取消或等待超时）。"));
+                return;
+            }
+            string title = PdfTitleReader.TryReadTitle(jobPath) ?? "";
+            string suggested = TitleCleaner.BuildSuggestedFileName(title, DateTime.Now);
+            BeginJob(jobPath, suggested, title);
+        }
+        catch (OperationCanceledException)
+        {
+            // the window is closing
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) Fail(ex);
+        }
+    }
+
+    /// <summary>Switches the window from the "reading" state to the normal converting state and starts rendering.</summary>
+    private void BeginJob(string jobPath, string suggested, string title)
+    {
+        Logger.Info($"Job '{Path.GetFileName(jobPath)}' title='{title}' -> save window (suggested='{suggested}')");
+        FileNameBox.Text = suggested;
+        FileNameBox.IsEnabled = true;
+        SaveButton.Content = "保存";
+        SaveButton.IsEnabled = true;
+        PlaceholderText.Text = "正在生成…";
+        InfoText.Text = $"正在生成页面图片（{_config.Dpi} DPI）…";
+        if (IsLoaded && !FolderBox.IsKeyboardFocused && !BrowseButton.IsKeyboardFocused)
+        {
+            FileNameBox.Focus();
+            SelectBaseName();
+        }
+        _renderTask = Task.Run(() => ImagePdfConverter.RenderAsync(jobPath, _config, _progress, _cts.Token));
+        _ = ObserveRenderAsync();
+    }
 
     private async Task ObserveRenderAsync()
     {
         try
         {
-            ConvertedDocument doc = await _renderTask;
+            ConvertedDocument doc = await _renderTask!;
             _doc = doc;
             ApplyDocument(doc);
         }
@@ -111,20 +195,26 @@ public partial class SaveWindow : Window
         }
         catch (Exception ex)
         {
-            _renderFailed = true;
-            Logger.Error("Rendering print job failed", ex);
-            InfoText.Text = "无法生成页面图片";
-            PlaceholderText.Text = "生成失败";
-            ShowMessage("无法把本次打印内容转换为图片：" + ErrorText.Describe(ex), "error");
-            SaveButton.IsEnabled = false;
-            CancelButton.Content = "关闭";
-            CancelButton.Focus();
+            if (!_closed) Fail(ex);
         }
+    }
+
+    private void Fail(Exception ex)
+    {
+        _renderFailed = true;
+        Logger.Error("Rendering print job failed", ex);
+        InfoText.Text = "无法生成页面图片";
+        PlaceholderText.Text = "生成失败";
+        ShowMessage("无法把本次打印内容转换为图片：" + ErrorText.Describe(ex), "error");
+        SaveButton.IsEnabled = false;
+        CancelButton.Content = "关闭";
+        CancelButton.Focus();
     }
 
     private void OnRenderProgress((int Done, int Total) p)
     {
         if (_doc != null || _renderFailed || _busy) return;
+        if (_renderTask == null) return;
         InfoText.Text = p.Total > 1 ? $"正在生成页面图片 {p.Done}/{p.Total} 页…" : "正在生成页面图片…";
     }
 
@@ -200,7 +290,7 @@ public partial class SaveWindow : Window
 
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_busy || _renderFailed) return;
+        if (_busy || _renderFailed || _renderTask == null) return;
 
         string folderText = (FolderBox.Text ?? "").Trim().Trim('"');
         if (folderText.Length == 0)
@@ -265,9 +355,10 @@ public partial class SaveWindow : Window
         CancelButton.IsEnabled = false;
         SaveButton.Content = "正在保存…";
         if (_messageKind == "warn") HideMessage();
+        Task<ConvertedDocument> renderTask = _renderTask;
         try
         {
-            ConvertedDocument doc = await _renderTask;
+            ConvertedDocument doc = await renderTask;
             await Task.Run(() => ImagePdfConverter.WritePdf(doc, target));
 
             ResultPath = target;
@@ -281,16 +372,10 @@ public partial class SaveWindow : Window
             _busy = false;
             _allowClose = false;
             Logger.Error($"Saving '{target}' failed", ex);
-            if (_renderTask.IsFaulted || _renderTask.IsCanceled)
+            if (renderTask.IsFaulted || renderTask.IsCanceled)
             {
-                _renderFailed = true;
-                SaveButton.IsEnabled = false;
+                Fail(ex);
                 CancelButton.IsEnabled = true;
-                CancelButton.Content = "关闭";
-                CancelButton.Focus();
-                InfoText.Text = "无法生成页面图片";
-                PlaceholderText.Text = "生成失败";
-                ShowMessage("无法把本次打印内容转换为图片：" + ErrorText.Describe(ex), "error");
             }
             else
             {

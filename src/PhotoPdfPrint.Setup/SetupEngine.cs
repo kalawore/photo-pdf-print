@@ -168,12 +168,12 @@ try {{
         string xml = $@"<?xml version=""1.0"" encoding=""UTF-16""?>
 <Task version=""1.2"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
   <RegistrationInfo>
-    <Description>Photo PDF Print: convert finished print jobs on demand (no resident process)</Description>
+    <Description>Photo PDF Print: pop up the save window on demand when a job is spooled or printed (no resident process)</Description>
   </RegistrationInfo>
   <Triggers>
     <EventTrigger>
       <Enabled>true</Enabled>
-      <Subscription>&lt;QueryList&gt;&lt;Query Id=""0"" Path=""Microsoft-Windows-PrintService/Operational""&gt;&lt;Select Path=""Microsoft-Windows-PrintService/Operational""&gt;*[System[(EventID=307)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
+      <Subscription>&lt;QueryList&gt;&lt;Query Id=""0"" Path=""Microsoft-Windows-PrintService/Operational""&gt;&lt;Select Path=""Microsoft-Windows-PrintService/Operational""&gt;*[System[(EventID=800 or EventID=801 or EventID=307)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
     </EventTrigger>
   </Triggers>
   <Principals>

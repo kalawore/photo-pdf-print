@@ -15,6 +15,7 @@ src/PhotoPdfPrint.Setup/Payload/
 
 # Workspace local files
 .workbuddy/
+*.miora
 
 # OS junk
 Thumbs.db

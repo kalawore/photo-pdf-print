@@ -38,7 +38,8 @@ internal static class ImagePdfConverter
         long approxBytes = 0;
         double dpi = config.Dpi;
 
-        using (var fs = new FileStream(inputPdf, FileMode.Open, FileAccess.Read, FileShare.Read))
+        // FileShare.Delete: the job file may be deleted while a cancelled dialog still finishes rendering a page
+        using (var fs = new FileStream(inputPdf, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         {
             PdfDocument doc = await PdfDocument.LoadFromStreamAsync(fs.AsRandomAccessStream());
             uint pageCount = doc.PageCount;
@@ -226,6 +227,16 @@ internal static class ImagePdfConverter
 
     internal static void TryDelete(string path)
     {
-        try { if (File.Exists(path)) File.Delete(path); } catch { /* ignore */ }
+        for (int i = 0; i < 20; i++)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                File.Delete(path);
+                return;
+            }
+            catch (IOException) { Thread.Sleep(25); }
+            catch (UnauthorizedAccessException) { Thread.Sleep(25); }
+        }
     }
 }

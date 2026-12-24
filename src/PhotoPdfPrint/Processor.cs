@@ -5,14 +5,36 @@ namespace PhotoPdfPrint;
 internal sealed record JobOutcome(bool Ok, string OutputPath, int Pages, long SizeBytes, string Error, bool Cancelled = false);
 
 /// <summary>
-/// On-demand conversion started by the scheduled task when a print job finishes (PhotoPdfPrint.exe --process).
-/// For every harvested job it shows the save window, lets the user pick the destination and writes the
-/// image-only PDF there; cancelling discards the job. It exits when no more jobs are waiting.
+/// A print job handed to the save window: either already in the work folder (leftover from a previous run)
+/// or still being written into the port file by the spooler (early trigger: the window opens before the PDF
+/// is complete and fills in the details once it is).
+/// </summary>
+internal sealed class PendingJob
+{
+    public string? ReadyPath { get; init; }
+    public string? IncomingPath { get; init; }
+
+    /// <summary>Set on the worker thread as soon as the port file has been moved into the work folder.</summary>
+    public volatile string? HarvestedPath;
+}
+
+/// <summary>
+/// On-demand conversion started by the scheduled task when a print job is spooled / printed
+/// (PhotoPdfPrint.exe --process). For every job it shows the save window, lets the user pick the
+/// destination and writes the image-only PDF there; cancelling discards the job.
 /// </summary>
 internal sealed class Processor
 {
     private const string MutexName = @"Local\PhotoPdfPrint.Processor";
     private static readonly TimeSpan MaxLifetime = TimeSpan.FromHours(2);
+
+    /// <summary>
+    /// The task fires on the early spooler events (800 "Spooling job" / 801 "Printing job") as well as on
+    /// 307 ("document printed"). Early events arrive before job.pdf exists, so the first job lookup waits
+    /// briefly for the port file to appear; events raised for other printers never produce the file and
+    /// simply time out.
+    /// </summary>
+    private const int WaitForJobMs = 3500;
 
     private readonly AppConfig _config;
     private readonly bool _light;
@@ -35,7 +57,7 @@ internal sealed class Processor
             bool acquired;
             try
             {
-                acquired = mutex.WaitOne(TimeSpan.FromSeconds(180));
+                acquired = mutex.WaitOne(0);
             }
             catch (AbandonedMutexException)
             {
@@ -43,16 +65,25 @@ internal sealed class Processor
             }
             if (!acquired)
             {
-                Logger.Warn("Another processor instance is still busy; exiting.");
+                // A running instance keeps harvesting until the queue is empty, so it will cover this job too.
+                Logger.Info("Another processor instance is already handling the print queue; exiting.");
                 return outcomes;
             }
 
             try
             {
                 var sw = Stopwatch.StartNew();
+                PendingJob? job = NextJob(waitForPortFile: true);
+                if (job == null)
+                {
+                    Logger.Info($"No print job file arrived within {WaitForJobMs} ms (event came from another printer); exiting.");
+                    return outcomes;
+                }
+                outcomes.Add(await ProcessJobAsync(job));
+
                 while (sw.Elapsed < MaxLifetime)
                 {
-                    string? job = HarvestOne() ?? TakeLeftover();
+                    job = NextJob(waitForPortFile: false);
                     if (job == null) break;
                     outcomes.Add(await ProcessJobAsync(job));
                 }
@@ -70,38 +101,24 @@ internal sealed class Processor
         return outcomes;
     }
 
-    private static string? HarvestOne()
+    /// <summary>
+    /// Picks the next job: a leftover in the work folder (already harvested), or the port file once the
+    /// spooler has created it. With <paramref name="waitForPortFile"/> the lookup waits up to
+    /// <see cref="WaitForJobMs"/> for job.pdf to appear, because early trigger events precede the file.
+    /// </summary>
+    private static PendingJob? NextJob(bool waitForPortFile)
     {
-        string incoming = AppPaths.IncomingFile;
-        if (!File.Exists(incoming)) return null;
+        string? leftover = TakeLeftover();
+        if (leftover != null) return new PendingJob { ReadyPath = leftover };
 
-        string dst = Path.Combine(AppPaths.WorkDir,
-            $"job_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid().ToString("N")[..6]}.pdf");
-        var sw = Stopwatch.StartNew();
-        while (sw.Elapsed < TimeSpan.FromSeconds(30))
+        string incoming = AppPaths.IncomingFile;
+        var wait = Stopwatch.StartNew();
+        while (true)
         {
-            try
-            {
-                File.Move(incoming, dst);
-                long size = 0;
-                try { size = new FileInfo(dst).Length; } catch { }
-                Logger.Info($"Harvested print job: {Path.GetFileName(dst)} ({size} bytes, waited {sw.ElapsedMilliseconds} ms)");
-                return dst;
-            }
-            catch (FileNotFoundException) { return null; }
-            catch (DirectoryNotFoundException) { return null; }
-            catch (IOException)
-            {
-                if (!File.Exists(incoming)) return null;
-                Thread.Sleep(2);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                Thread.Sleep(5);
-            }
+            if (File.Exists(incoming)) return new PendingJob { IncomingPath = incoming };
+            if (!waitForPortFile || wait.ElapsedMilliseconds >= WaitForJobMs) return null;
+            Thread.Sleep(8);
         }
-        Logger.Error("Timed out waiting for the spooler to release 'job.pdf'.");
-        return null;
     }
 
     private static string? TakeLeftover()
@@ -118,16 +135,52 @@ internal sealed class Processor
         }
     }
 
-    private async Task<JobOutcome> ProcessJobAsync(string jobPath)
+    /// <summary>
+    /// Moves job.pdf into the work folder once the PDF is completely written. The spooler keeps the port file
+    /// locked while it writes, so File.Move throws a sharing violation until the job is finished; retry until
+    /// it is released. <paramref name="onHarvested"/> is invoked on the worker thread right after the move.
+    /// </summary>
+    internal static string? TakeIncomingFile(string incoming, CancellationToken ct, Action<string>? onHarvested = null)
+    {
+        string dst = Path.Combine(AppPaths.WorkDir,
+            $"job_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid().ToString("N")[..6]}.pdf");
+        var sw = Stopwatch.StartNew();
+        while (sw.Elapsed < TimeSpan.FromSeconds(30))
+        {
+            if (ct.IsCancellationRequested) return null;
+            try
+            {
+                if (!File.Exists(incoming))
+                {
+                    Thread.Sleep(8);
+                    continue;
+                }
+                File.Move(incoming, dst);
+                onHarvested?.Invoke(dst);
+                long size = 0;
+                try { size = new FileInfo(dst).Length; } catch { }
+                Logger.Info($"Harvested print job: {Path.GetFileName(dst)} ({size} bytes, waited {sw.ElapsedMilliseconds} ms)");
+                return dst;
+            }
+            catch (FileNotFoundException) { Thread.Sleep(6); }
+            catch (DirectoryNotFoundException) { return null; }
+            catch (IOException) { Thread.Sleep(4); }
+            catch (UnauthorizedAccessException) { Thread.Sleep(8); }
+        }
+        Logger.Error("Timed out waiting for the spooler to release 'job.pdf'.");
+        return null;
+    }
+
+    private async Task<JobOutcome> ProcessJobAsync(PendingJob job)
     {
         try
         {
-            string title = PdfTitleReader.TryReadTitle(jobPath) ?? "";
-            string suggested = TitleCleaner.BuildSuggestedFileName(title, DateTime.Now);
             string initialFolder = AppPaths.ResolveSaveFolder(_config);
-            Logger.Info($"Job '{Path.GetFileName(jobPath)}' title='{title}' -> save window (suggested='{suggested}', folder='{initialFolder}')");
+            Logger.Info(job.ReadyPath != null
+                ? $"Leftover job '{Path.GetFileName(job.ReadyPath)}' -> save window (folder='{initialFolder}')"
+                : $"Port file detected -> opening save window while the spooler finishes (folder='{initialFolder}')");
 
-            var window = new SaveWindow(_light, _config, jobPath, suggested, initialFolder);
+            var window = new SaveWindow(_light, _config, job, initialFolder);
             bool? result = window.ShowDialog();
 
             if (result == true && window.ResultDocument is { } doc && !string.IsNullOrEmpty(window.ResultPath))
@@ -156,7 +209,7 @@ internal sealed class Processor
         }
         catch (Exception ex)
         {
-            Logger.Error($"Processing job {Path.GetFileName(jobPath)} failed", ex);
+            Logger.Error("Processing print job failed", ex);
             string message = ErrorText.Describe(ex);
             LastSavedStore.Save(new LastSavedInfo
             {
@@ -168,7 +221,40 @@ internal sealed class Processor
         }
         finally
         {
-            ImagePdfConverter.TryDelete(jobPath);
+            string? harvested = job.HarvestedPath;
+            if (harvested == null && job.ReadyPath == null)
+            {
+                // a harvest cancelled at the same instant may still be completing on the worker thread
+                Thread.Sleep(40);
+                harvested = job.HarvestedPath;
+            }
+            if (harvested != null)
+            {
+                ImagePdfConverter.TryDelete(harvested);
+            }
+            else if (job.ReadyPath == null)
+            {
+                DiscardIncomingBestEffort();
+            }
+        }
+    }
+
+    /// <summary>Removes job.pdf left behind when the window was closed before the job could be taken.</summary>
+    private static void DiscardIncomingBestEffort()
+    {
+        string incoming = AppPaths.IncomingFile;
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < 2500)
+        {
+            try
+            {
+                if (!File.Exists(incoming)) return;
+                File.Delete(incoming);
+                Logger.Info("Removed pending print job file after the save window was closed early.");
+                return;
+            }
+            catch (IOException) { Thread.Sleep(25); }
+            catch (UnauthorizedAccessException) { Thread.Sleep(25); }
         }
     }
 

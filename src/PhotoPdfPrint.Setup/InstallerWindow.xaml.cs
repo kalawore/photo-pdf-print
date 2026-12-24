@@ -128,8 +128,8 @@ public partial class InstallerWindow : Window
         TitleText.Text = "安装 Photo PDF Print";
         SubtitleText.Text = $"版本 {SetupEngine.Version} · 图片版 PDF 虚拟打印机";
         DescText.Text = "将安装虚拟打印机「Photo PDF Print」、按需转换任务与开始菜单快捷方式。\n" +
-                        "默认输出到被打印文件所在的文件夹，找不到时保存到 文档\\Photo PDF Print。\n" +
-                        "程序不常驻后台，也不开机自启，只在打印完成后短暂运行几秒。";
+                        "每次打印时都会弹出保存窗口，由你选择文件名和保存位置。\n" +
+                        "程序不常驻后台，也不开机自启，只在打印时短暂运行。";
         InfoBar.Visibility = Visibility.Collapsed;
         LaunchCheck.Visibility = Visibility.Collapsed;
         CancelButton.Visibility = Visibility.Collapsed;
@@ -155,8 +155,8 @@ public partial class InstallerWindow : Window
             _state = "done-install";
             TitleText.Text = "安装完成";
             SubtitleText.Text = "Photo PDF Print 已准备就绪";
-            DescText.Text = "打印时选择「Photo PDF Print」，图片版 PDF 会保存到被打印文件所在文件夹；找不到时保存到 文档\\Photo PDF Print。\n" +
-                            "打印完成后程序会短暂运行并自动退出，不会常驻后台。";
+            DescText.Text = "打印时选择「Photo PDF Print」，打印时会弹出保存窗口，可自由选择文件名和保存位置。\n" +
+                            "保存或取消后程序会自动退出，不会常驻后台。";
             LaunchCheck.Visibility = Visibility.Visible;
             LaunchCheck.IsChecked = true;
             PrimaryButton.Content = "完成";
