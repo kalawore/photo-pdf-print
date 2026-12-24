@@ -26,6 +26,7 @@ internal sealed class SetupEngine
     private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PhotoPdfPrint";
     private const string RunRegPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string LegacyRunValue = "PhotoPdfPrint";
+    private const string FastModeRunValue = "PhotoPdfPrintFastMode";
 
     public static readonly string[] InstallStepTitles =
     {
@@ -387,6 +388,7 @@ Write-Output 'PRINTER_STEP_DONE'";
         {
             using RegistryKey? run = Registry.CurrentUser.OpenSubKey(RunRegPath, writable: true);
             run?.DeleteValue(LegacyRunValue, throwOnMissingValue: false);
+            run?.DeleteValue(FastModeRunValue, throwOnMissingValue: false);
         }
         catch (Exception ex) { _log("Run key: " + ex.Message); }
         _log("Shortcuts and registry entries removed.");

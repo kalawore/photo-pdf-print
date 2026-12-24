@@ -36,6 +36,7 @@ public partial class SaveWindow : Window
     private bool _closed;
     private string _confirmedOverwrite = "";
     private string _messageKind = "";
+    private readonly bool _warmUp;
 
     /// <summary>Chosen output path (valid when ShowDialog() returned true).</summary>
     internal string ResultPath { get; private set; } = "";
@@ -43,18 +44,32 @@ public partial class SaveWindow : Window
     /// <summary>Rendered document written to <see cref="ResultPath"/>.</summary>
     internal ConvertedDocument? ResultDocument { get; private set; }
 
-    internal SaveWindow(bool light, AppConfig config, PendingJob job, string initialFolder)
+    /// <summary>
+    /// Preloads this window's XAML/BAML and JIT-compiles its code paths so the first real print job in the
+    /// resident daemon shows the window in milliseconds instead of ~300 ms. No window is ever displayed.
+    /// </summary>
+    internal static void WarmUp(bool light, AppConfig config)
+    {
+        var dummy = new SaveWindow(light, config, new PendingJob(), AppPaths.DefaultOutputDir, warmUp: true);
+        Logger.Info($"SaveWindow warm-up finished in {dummy._sinceCtor.ElapsedMilliseconds} ms (XAML {dummy._xamlMs} ms).");
+        GC.KeepAlive(dummy);
+    }
+
+    internal SaveWindow(bool light, AppConfig config, PendingJob job, string initialFolder, bool warmUp = false)
     {
         _light = light;
         _config = config;
         _job = job;
         _initialFolder = initialFolder;
+        _warmUp = warmUp;
         _progress = new Progress<(int Done, int Total)>(OnRenderProgress);
 
         InitializeComponent();
         _xamlMs = _sinceCtor.ElapsedMilliseconds;
 
         TitleBarIcon.Source = AppIcon.CreateBitmapSource(32);
+        if (warmUp) return;
+
         FolderBox.Text = initialFolder;
 
         Loaded += OnLoaded;
@@ -92,7 +107,8 @@ public partial class SaveWindow : Window
     protected override void OnContentRendered(EventArgs e)
     {
         base.OnContentRendered(e);
-        Logger.Info($"SaveWindow visible {_sinceCtor.ElapsedMilliseconds} ms after creation (XAML {_xamlMs} ms)");
+        if (!_warmUp)
+            Logger.Info($"SaveWindow visible {_sinceCtor.ElapsedMilliseconds} ms after creation (XAML {_xamlMs} ms)");
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)

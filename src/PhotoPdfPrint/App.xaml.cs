@@ -17,6 +17,13 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        bool daemonMode = e.Args.Any(a => string.Equals(a, "--daemon", StringComparison.OrdinalIgnoreCase));
+        if (daemonMode)
+        {
+            RunDaemonMode();
+            return;
+        }
+
         bool processMode = e.Args.Any(a => string.Equals(a, "--process", StringComparison.OrdinalIgnoreCase));
         if (processMode)
         {
@@ -80,7 +87,87 @@ public partial class App : Application
         window.Show();
     }
 
-    /// <summary>On-demand conversion started by the scheduled task when a print job finishes.</summary>
+    /// <summary>
+    /// Optional pre-warmed resident process (--daemon), enabled through the "快速弹窗" setting.
+    /// Sits idle with no window; watches the port file and pops the save window within milliseconds,
+    /// with WPF XAML and JIT already warmed up. Exits when disabled in settings or signalled to stop.
+    /// </summary>
+    private async void RunDaemonMode()
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        AppPaths.EnsureDirs();
+        Logger.Init();
+
+        using var mutex = new Mutex(false, FastModeController.MutexName);
+        bool acquired;
+        try { acquired = mutex.WaitOne(0); }
+        catch (AbandonedMutexException) { acquired = true; }
+        if (!acquired)
+        {
+            Logger.Info("Fast mode daemon is already running; exiting duplicate.");
+            Shutdown(0);
+            return;
+        }
+
+        try
+        {
+            FastModeController.WritePid();
+            using var stopEvent = new EventWaitHandle(false, EventResetMode.ManualReset, FastModeController.StopEventName);
+
+            bool light = ThemeHelper.IsLightTheme();
+            ThemeHelper.ApplyResources(Resources, light, ThemeHelper.GetAccentColor());
+            SaveWindow.WarmUp(light, AppConfig.Load());
+            Logger.Info($"Fast mode daemon ready (pid={Environment.ProcessId}).");
+
+            int idleTicks = 0;
+            while (true)
+            {
+                if (stopEvent.WaitOne(120))
+                {
+                    Logger.Info("Fast mode daemon stop requested; exiting.");
+                    break;
+                }
+
+                // Re-read config once per second; turning the switch off also ends the daemon.
+                if (++idleTicks >= 8)
+                {
+                    idleTicks = 0;
+                    if (!AppConfig.Load().FastMode)
+                    {
+                        Logger.Info("Fast mode disabled in config; daemon exiting.");
+                        break;
+                    }
+                }
+
+                bool hasJob = File.Exists(AppPaths.IncomingFile);
+                if (!hasJob)
+                {
+                    try { hasJob = Directory.GetFiles(AppPaths.WorkDir, "job_*.pdf").Length > 0; } catch { /* ignore */ }
+                }
+                if (!hasJob) continue;
+
+                try
+                {
+                    var processor = new Processor(AppConfig.Load(), light);
+                    List<JobOutcome> outcomes = await processor.RunAsync();
+                    NotifyOutcomes(outcomes, keepAlive: true);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error("Fast mode daemon job failed", ex);
+                }
+            }
+        }
+        finally
+        {
+            try { mutex.ReleaseMutex(); } catch { /* ignore */ }
+            FastModeController.TryDeletePidFile();
+            Notifier.Dispose();
+            Shutdown(0);
+        }
+    }
+
+    /// <summary>On-demand conversion started by the scheduled task when a print job is spooled / printed.</summary>
     private async void RunProcessMode()
     {
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -96,6 +183,25 @@ public partial class App : Application
             // ignore
         }
 
+        // When fast mode is on, the resident daemon handles every job; do not pop a second window.
+        if (FastModeController.IsRunning())
+        {
+            Logger.Info("Fast mode daemon is active; on-demand instance exiting.");
+            Shutdown(0);
+            return;
+        }
+
+        AppConfig config = AppConfig.Load();
+        if (config.FastMode)
+        {
+            // Fast mode was enabled but the daemon is not alive (e.g. after a crash): wake it up and let
+            // it handle this job instead of falling back to the slower cold-start path.
+            Logger.Info("Fast mode enabled without a running daemon; starting daemon for this job.");
+            FastModeController.Start();
+            Shutdown(0);
+            return;
+        }
+
         bool light = ThemeHelper.IsLightTheme();
         Color accent = ThemeHelper.GetAccentColor();
         ThemeHelper.ApplyResources(Resources, light, accent);
@@ -103,7 +209,7 @@ public partial class App : Application
         List<JobOutcome> outcomes;
         try
         {
-            var processor = new Processor(AppConfig.Load(), light);
+            var processor = new Processor(config, light);
             outcomes = await processor.RunAsync();
         }
         catch (Exception ex)
@@ -112,24 +218,11 @@ public partial class App : Application
             outcomes = new List<JobOutcome> { new(false, "", 0, 0, ErrorText.Describe(ex)) };
         }
 
-        JobOutcome? last = outcomes.LastOrDefault(o => !o.Cancelled);
-        if (last == null)
+        if (!NotifyOutcomes(outcomes, keepAlive: false))
         {
-            // nothing to do, or the user cancelled the save window: exit silently
             Notifier.Dispose();
             Shutdown(0);
             return;
-        }
-
-        if (last.Ok)
-        {
-            Notifier.Show("Photo PDF Print",
-                $"已保存图片版 PDF：{Path.GetFileName(last.OutputPath)}（{last.Pages} 页）",
-                System.Windows.Forms.ToolTipIcon.Info);
-        }
-        else
-        {
-            Notifier.Show("Photo PDF Print", "打印转换失败：" + last.Error, System.Windows.Forms.ToolTipIcon.Warning);
         }
 
         // Keep the short-lived process alive long enough for the balloon to show, then exit completely.
@@ -141,6 +234,25 @@ public partial class App : Application
             Shutdown(0);
         };
         timer.Start();
+    }
+
+    /// <summary>Shows a balloon for the last non-cancelled outcome. Returns true if the caller should linger.</summary>
+    private static bool NotifyOutcomes(List<JobOutcome> outcomes, bool keepAlive)
+    {
+        JobOutcome? last = outcomes.LastOrDefault(o => !o.Cancelled);
+        if (last == null) return false;
+
+        if (last.Ok)
+        {
+            Notifier.Show("Photo PDF Print",
+                $"已保存图片版 PDF：{Path.GetFileName(last.OutputPath)}（{last.Pages} 页）",
+                System.Windows.Forms.ToolTipIcon.Info);
+        }
+        else
+        {
+            Notifier.Show("Photo PDF Print", "打印转换失败：" + last.Error, System.Windows.Forms.ToolTipIcon.Warning);
+        }
+        return keepAlive;
     }
 
     private void ActivateMainWindow()

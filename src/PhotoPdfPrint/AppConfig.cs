@@ -28,6 +28,12 @@ internal sealed class AppConfig
     /// <summary>Folder of the most recent manual save; remembered automatically and only used while SaveDialogDir is empty.</summary>
     public string LastSaveDir { get; set; } = "";
 
+    /// <summary>
+    /// Optional pre-warmed resident process for faster save-window popups. Off by default: no background
+    /// process at all, the scheduled task launches a short-lived process only when printing.
+    /// </summary>
+    public bool FastMode { get; set; } = false;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -50,6 +56,7 @@ internal sealed class AppConfig
         JpegQuality = JpegQuality,
         SaveDialogDir = SaveDialogDir,
         LastSaveDir = LastSaveDir,
+        FastMode = FastMode,
     };
 
     public static AppConfig CreateDefault() => new AppConfig().Normalize();

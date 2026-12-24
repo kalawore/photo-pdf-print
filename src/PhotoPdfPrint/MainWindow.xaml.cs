@@ -14,6 +14,8 @@ public partial class MainWindow : Window
     private readonly bool _light;
     private AppConfig _config;
     private string _pendingSaveDir; // "" = automatic: last saved folder, then Documents\Photo PDF Print
+    private bool _pendingFastMode;
+    private bool _uiReady;
     private int _lastValidDpi = AppConfig.DefaultDpi;
     private string _lastSavedPath = "";
     private readonly DispatcherTimer _statusTimer;
@@ -23,6 +25,7 @@ public partial class MainWindow : Window
         _light = light;
         _config = AppConfig.Load();
         _pendingSaveDir = _config.SaveDialogDir ?? "";
+        _pendingFastMode = _config.FastMode;
 
         InitializeComponent();
 
@@ -33,8 +36,11 @@ public partial class MainWindow : Window
         DpiBox.Text = _config.Dpi.ToString();
         QualitySlider.Value = _config.JpegQuality;
         QualityValue.Text = _config.JpegQuality.ToString();
+        FastModeSwitch.IsChecked = _pendingFastMode;
         UpdateDpiDescription(_config.Dpi);
         UpdateOutputUi();
+        _uiReady = true;
+        UpdateFastModeUi();
         RefreshStatus();
 
         Loaded += (_, _) => RefreshStatus();
@@ -176,17 +182,79 @@ public partial class MainWindow : Window
         UpdateOutputUi();
     }
 
+    // ---------- fast mode (optional resident daemon) ----------
+
+    private void FastModeSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_uiReady) return;
+        _pendingFastMode = FastModeSwitch.IsChecked == true;
+        UpdateFastModeUi();
+    }
+
+    private void UpdateFastModeUi()
+    {
+        if (FastModeDesc == null) return;
+        FastModeDesc.Text = _pendingFastMode
+            ? "开启后常驻隐藏预热进程（约 80 MB 内存，随登录启动），打印时约 1 秒内弹窗；关闭即完全退出。"
+            : "默认关闭：不常驻后台、不开机自启，打印时按需拉起（约 2 秒内弹窗）；开启可提速至约 1 秒。";
+        UpdateDaemonPill();
+    }
+
+    private void UpdateDaemonPill()
+    {
+        if (DaemonPill == null) return;
+        bool running = FastModeController.IsRunning();
+        if (running)
+        {
+            DaemonPillText.Text = "运行中";
+            DaemonPill.Background = Res("PillSuccessBackground");
+            DaemonPillText.Foreground = Res("PillSuccessText");
+            DaemonDot.Fill = Res("Success");
+        }
+        else if (_pendingFastMode)
+        {
+            DaemonPillText.Text = "待启动";
+            DaemonPill.Background = Res("PillErrorBackground");
+            DaemonPillText.Foreground = Res("PillErrorText");
+            DaemonDot.Fill = Res("Danger");
+        }
+        else
+        {
+            DaemonPillText.Text = "已关闭";
+            DaemonPill.Background = Res("ControlFill");
+            DaemonPillText.Foreground = Res("TextSecondary");
+            DaemonDot.Fill = Res("TextTertiary");
+        }
+    }
+
+    private static void ApplyFastMode(bool enabled)
+    {
+        if (enabled)
+        {
+            FastModeController.SetLogonStart(true);
+            FastModeController.Start();
+        }
+        else
+        {
+            FastModeController.SetLogonStart(false);
+            FastModeController.Stop();
+        }
+    }
+
     // ---------- footer buttons ----------
 
     private void ResetButton_Click(object sender, RoutedEventArgs e)
     {
         _pendingSaveDir = "";
+        _pendingFastMode = false;
+        FastModeSwitch.IsChecked = false;
         _lastValidDpi = AppConfig.DefaultDpi;
         DpiBox.Text = AppConfig.DefaultDpi.ToString();
         QualitySlider.Value = AppConfig.DefaultQuality;
         QualityValue.Text = AppConfig.DefaultQuality.ToString();
         UpdateDpiDescription(AppConfig.DefaultDpi);
         UpdateOutputUi();
+        UpdateFastModeUi();
         ShowMessage("已恢复默认值，点击「保存并应用」后生效。", "info");
     }
 
@@ -228,12 +296,18 @@ public partial class MainWindow : Window
             JpegQuality = quality,
             SaveDialogDir = saveDialogDir,
             LastSaveDir = _config.LastSaveDir,
+            FastMode = _pendingFastMode,
         }.Normalize();
         AppConfig.Save(cfg);
+        bool fastModeChanged = cfg.FastMode != _config.FastMode;
         _config = cfg.Clone();
         _pendingSaveDir = cfg.SaveDialogDir;
+        if (fastModeChanged) ApplyFastMode(cfg.FastMode);
         UpdateOutputUi();
-        ShowMessage("已保存并生效，下一个打印任务将使用新设置。", "success");
+        UpdateFastModeUi();
+        ShowMessage(fastModeChanged
+            ? (cfg.FastMode ? "已开启快速弹窗，常驻预热进程正在启动。" : "已关闭快速弹窗，常驻进程已退出，恢复按需模式。")
+            : "已保存并生效，下一个打印任务将使用新设置。", "success");
         RefreshStatus();
     }
 
@@ -348,6 +422,7 @@ public partial class MainWindow : Window
 
             // keep the "default folder" hint in sync when a print job saved to a new folder meanwhile
             if (string.IsNullOrWhiteSpace(_pendingSaveDir)) UpdateOutputUi();
+            UpdateDaemonPill();
         }
         catch (Exception ex)
         {

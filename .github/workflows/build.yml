@@ -25,7 +25,7 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: |
-          $version = '2.2.0'
+          $version = '2.3.0'
           if ("${{ startsWith(github.ref, 'refs/tags/v') }}" -eq "true") {
             $version = "${{ github.ref_name }}".TrimStart('v')
           }
