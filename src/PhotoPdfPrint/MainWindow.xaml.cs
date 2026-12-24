@@ -13,7 +13,7 @@ public partial class MainWindow : Window
 {
     private readonly bool _light;
     private AppConfig _config;
-    private string _pendingOutputDir; // "" = follow source file
+    private string _pendingSaveDir; // "" = automatic: last saved folder, then Documents\Photo PDF Print
     private int _lastValidDpi = AppConfig.DefaultDpi;
     private string _lastSavedPath = "";
     private readonly DispatcherTimer _statusTimer;
@@ -22,7 +22,7 @@ public partial class MainWindow : Window
     {
         _light = light;
         _config = AppConfig.Load();
-        _pendingOutputDir = _config.OutputDir ?? "";
+        _pendingSaveDir = _config.SaveDialogDir ?? "";
 
         InitializeComponent();
 
@@ -119,30 +119,43 @@ public partial class MainWindow : Window
         QualityValue.Text = ((int)Math.Round(e.NewValue)).ToString();
     }
 
-    // ---------- output folder ----------
+    // ---------- save location ----------
+
+    /// <summary>Folder the save window will open in next: pinned folder, else last saved folder, else the default.</summary>
+    private string EffectiveSaveFolder()
+    {
+        if (_pendingSaveDir.Length > 0)
+        {
+            string? pending = AppPaths.NormalizeFolder(_pendingSaveDir);
+            if (pending != null) return pending;
+        }
+        if (AppPaths.NormalizeFolder(_config.LastSaveDir) is string last && Directory.Exists(last)) return last;
+        return AppPaths.DefaultOutputDir;
+    }
 
     private void UpdateOutputUi()
     {
-        if (string.IsNullOrWhiteSpace(_pendingOutputDir))
+        string? pinned = AppPaths.NormalizeFolder(_pendingSaveDir);
+        if (pinned == null)
         {
-            OutputModeText.Text = "跟随源文件";
-            OutputPathText.Text = $"输出到被打印文件所在的文件夹；找不到源文件时保存到 文档\\{AppPaths.DefaultOutputFolderName}";
+            OutputModeText.Text = "每次打印后弹出保存窗口，可自由选择文件名和位置";
+            OutputPathText.Text = "保存窗口默认打开：" + EffectiveSaveFolder();
             ResetOutputButton.Visibility = Visibility.Collapsed;
         }
         else
         {
-            OutputModeText.Text = "固定文件夹";
-            OutputPathText.Text = _pendingOutputDir;
+            OutputModeText.Text = "每次打印后弹出保存窗口；默认打开下面这个文件夹";
+            OutputPathText.Text = pinned;
             ResetOutputButton.Visibility = Visibility.Visible;
         }
     }
 
     private void ChangeOutputButton_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFolderDialog { Title = "选择输出文件夹" };
+        var dialog = new OpenFolderDialog { Title = "选择保存窗口默认打开的文件夹" };
         try
         {
-            string current = string.IsNullOrWhiteSpace(_pendingOutputDir) ? AppPaths.DefaultOutputDir : _pendingOutputDir;
+            string current = EffectiveSaveFolder();
             dialog.InitialDirectory = Directory.Exists(current) ? current : AppPaths.DefaultOutputDir;
         }
         catch
@@ -152,14 +165,14 @@ public partial class MainWindow : Window
 
         if (dialog.ShowDialog(this) == true && !string.IsNullOrWhiteSpace(dialog.FolderName))
         {
-            _pendingOutputDir = dialog.FolderName;
+            _pendingSaveDir = dialog.FolderName;
             UpdateOutputUi();
         }
     }
 
     private void ResetOutputButton_Click(object sender, RoutedEventArgs e)
     {
-        _pendingOutputDir = "";
+        _pendingSaveDir = "";
         UpdateOutputUi();
     }
 
@@ -167,7 +180,7 @@ public partial class MainWindow : Window
 
     private void ResetButton_Click(object sender, RoutedEventArgs e)
     {
-        _pendingOutputDir = "";
+        _pendingSaveDir = "";
         _lastValidDpi = AppConfig.DefaultDpi;
         DpiBox.Text = AppConfig.DefaultDpi.ToString();
         QualitySlider.Value = AppConfig.DefaultQuality;
@@ -188,13 +201,13 @@ public partial class MainWindow : Window
         }
 
         int quality = (int)Math.Round(QualitySlider.Value);
-        string outputDir = "";
-        if (!string.IsNullOrWhiteSpace(_pendingOutputDir))
+        string saveDialogDir = "";
+        if (!string.IsNullOrWhiteSpace(_pendingSaveDir))
         {
-            string? normalized = AppPaths.NormalizeFolder(_pendingOutputDir);
+            string? normalized = AppPaths.NormalizeFolder(_pendingSaveDir);
             if (normalized == null || !Path.IsPathRooted(normalized))
             {
-                ShowMessage("输出文件夹路径无效，请重新选择。", "error");
+                ShowMessage("默认保存文件夹路径无效，请重新选择。", "error");
                 return;
             }
             try
@@ -203,16 +216,22 @@ public partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                ShowMessage("无法使用该输出文件夹：" + ex.Message, "error");
+                ShowMessage("无法使用该文件夹：" + ex.Message, "error");
                 return;
             }
-            outputDir = normalized;
+            saveDialogDir = normalized;
         }
 
-        var cfg = new AppConfig { Dpi = dpi, JpegQuality = quality, OutputDir = outputDir }.Normalize();
+        var cfg = new AppConfig
+        {
+            Dpi = dpi,
+            JpegQuality = quality,
+            SaveDialogDir = saveDialogDir,
+            LastSaveDir = _config.LastSaveDir,
+        }.Normalize();
         AppConfig.Save(cfg);
         _config = cfg.Clone();
-        _pendingOutputDir = cfg.OutputDir;
+        _pendingSaveDir = cfg.SaveDialogDir;
         UpdateOutputUi();
         ShowMessage("已保存并生效，下一个打印任务将使用新设置。", "success");
         RefreshStatus();
@@ -220,8 +239,7 @@ public partial class MainWindow : Window
 
     private void OpenOutputLink_Click(object sender, RoutedEventArgs e)
     {
-        string folder = AppPaths.NormalizeFolder(_pendingOutputDir) ?? AppPaths.DefaultOutputDir;
-        OpenInExplorer(folder);
+        OpenInExplorer(EffectiveSaveFolder());
     }
 
     private void OpenLogsLink_Click(object sender, RoutedEventArgs e) => OpenInExplorer(AppPaths.LogDir);
@@ -327,6 +345,9 @@ public partial class MainWindow : Window
                 _lastSavedPath = info.OutputPath;
                 OpenLastButton.Visibility = File.Exists(info.OutputPath) ? Visibility.Visible : Visibility.Collapsed;
             }
+
+            // keep the "default folder" hint in sync when a print job saved to a new folder meanwhile
+            if (string.IsNullOrWhiteSpace(_pendingSaveDir)) UpdateOutputUi();
         }
         catch (Exception ex)
         {

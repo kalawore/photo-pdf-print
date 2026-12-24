@@ -9,7 +9,11 @@ using Windows.Graphics.Imaging;
 
 namespace PhotoPdfPrint;
 
-internal sealed record ConvertResult(string OutputPath, int Pages, long SizeBytes, double Seconds, string Title);
+/// <summary>
+/// Rendered pages of one print job: every page is a JPEG image at the configured DPI. Nothing is written to
+/// disk until <see cref="ImagePdfConverter.WritePdf"/> is called with the path the user picked in the save window.
+/// </summary>
+internal sealed record ConvertedDocument(string Title, double Dpi, List<PdfImageWriter.PageImage> Pages, long ApproxBytes, byte[] PreviewJpeg);
 
 /// <summary>
 /// Converts a vector PDF (produced by the Microsoft Print to PDF driver) into an image-only PDF:
@@ -19,13 +23,19 @@ internal static class ImagePdfConverter
 {
     private const int MaxPageDimension = 12000;
 
-    public static async Task<ConvertResult> ConvertAsync(string inputPdf, AppConfig config)
+    /// <summary>Rasterizes every page of <paramref name="inputPdf"/> into JPEG images (held in memory only).</summary>
+    public static async Task<ConvertedDocument> RenderAsync(
+        string inputPdf, AppConfig config,
+        IProgress<(int Done, int Total)>? progress = null,
+        CancellationToken cancel = default)
     {
         var sw = Stopwatch.StartNew();
         string title = PdfTitleReader.TryReadTitle(inputPdf) ?? "";
-        Logger.Info($"Converting '{inputPdf}' (title='{title}', size={new FileInfo(inputPdf).Length}, dpi={config.Dpi}, quality={config.JpegQuality})");
+        Logger.Info($"Rendering '{inputPdf}' (title='{title}', size={new FileInfo(inputPdf).Length}, dpi={config.Dpi}, quality={config.JpegQuality})");
 
         var pages = new List<PdfImageWriter.PageImage>();
+        byte[]? preview = null;
+        long approxBytes = 0;
         double dpi = config.Dpi;
 
         using (var fs = new FileStream(inputPdf, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -57,6 +67,7 @@ internal static class ImagePdfConverter
 
             for (uint i = 0; i < pageCount; i++)
             {
+                cancel.ThrowIfCancellationRequested();
                 using PdfPage page = doc.GetPage(i);
                 double wDip = page.Size.Width;
                 double hDip = page.Size.Height;
@@ -91,53 +102,34 @@ internal static class ImagePdfConverter
 
                 var (jpeg, pw, ph) = EncodeJpeg(pngBytes, targetW, targetH, config.JpegQuality);
                 pages.Add(new PdfImageWriter.PageImage(jpeg, pw, ph));
+                approxBytes += jpeg.Length;
+                preview ??= jpeg;
+                progress?.Report(((int)(i + 1), (int)pageCount));
             }
         }
 
-        // Decide where to write: fixed folder, or next to the source document, or the default Documents folder.
-        string cleanedTitle = SourceFileLocator.CleanTitle(title);
-        string nameForFile = cleanedTitle;
-        string ext = Path.GetExtension(nameForFile);
-        if (!string.IsNullOrEmpty(ext) && SourceFileLocator.IsKnownDocumentExtension(ext))
-            nameForFile = Path.GetFileNameWithoutExtension(nameForFile);
-        string safeBase = SanitizeFileName(nameForFile);
-        string primaryDir = OutputResolver.Resolve(title, config);
-        bool fixedFolder = AppPaths.NormalizeFolder(config.OutputDir) != null;
-
-        string? outputPath = TryWriteToDirectory(primaryDir, pages, dpi, title, safeBase);
-        if (outputPath == null && !string.Equals(primaryDir, AppPaths.DefaultOutputDir, StringComparison.OrdinalIgnoreCase))
-        {
-            Logger.Warn($"Could not write to '{primaryDir}', falling back to '{AppPaths.DefaultOutputDir}'.");
-            outputPath = TryWriteToDirectory(AppPaths.DefaultOutputDir, pages, dpi, title, safeBase);
-        }
-        if (outputPath == null)
-            throw new IOException($"无法写入输出文件夹：{primaryDir}");
-
-        string basis = fixedFolder ? "fixed-folder" : (string.Equals(Path.GetDirectoryName(outputPath), AppPaths.DefaultOutputDir, StringComparison.OrdinalIgnoreCase) ? "default-fallback" : "source-folder");
-        Logger.Info($"Output folder decided: {Path.GetDirectoryName(outputPath)} ({basis})");
-
-        long size = new FileInfo(outputPath).Length;
         sw.Stop();
-        return new ConvertResult(outputPath, pages.Count, size, sw.Elapsed.TotalSeconds, title);
+        Logger.Info($"Rendered {pages.Count} page(s) in {sw.ElapsedMilliseconds} ms (approx {approxBytes} bytes)");
+        return new ConvertedDocument(title, dpi, pages, approxBytes, preview ?? Array.Empty<byte>());
     }
 
-    private static string? TryWriteToDirectory(string dir, List<PdfImageWriter.PageImage> pages, double dpi, string title, string safeBase)
+    /// <summary>Writes the image-only PDF to the exact path chosen by the user (atomic: temp file, then replace).</summary>
+    public static void WritePdf(ConvertedDocument doc, string outputPath)
     {
-        string? tmpPath = null;
+        if (doc.Pages.Count == 0) throw new InvalidDataException("PDF 中没有可写入的页面。");
+        string? dir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+        string tmp = outputPath + ".tmp";
         try
         {
-            Directory.CreateDirectory(dir);
-            string outputPath = BuildUniquePath(dir, safeBase);
-            tmpPath = outputPath + ".tmp";
-            PdfImageWriter.Write(tmpPath, pages, dpi, title);
-            File.Move(tmpPath, outputPath, overwrite: false);
-            return outputPath;
+            PdfImageWriter.Write(tmp, doc.Pages, doc.Dpi, doc.Title);
+            File.Move(tmp, outputPath, overwrite: true);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch
         {
-            Logger.Warn($"Write to '{dir}' failed: {ex.GetType().Name}: {ex.Message}");
-            if (tmpPath != null) TryDelete(tmpPath);
-            return null;
+            TryDelete(tmp);
+            throw;
         }
     }
 
@@ -230,19 +222,6 @@ internal static class ImagePdfConverter
         string[] reserved = { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
         if (reserved.Contains(upper)) s = "doc_" + s;
         return s;
-    }
-
-    private static string BuildUniquePath(string dir, string baseName)
-    {
-        string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-        string candidate = Path.Combine(dir, $"{baseName}_{stamp}.pdf");
-        if (!File.Exists(candidate)) return candidate;
-        for (int i = 2; i < 1000; i++)
-        {
-            candidate = Path.Combine(dir, $"{baseName}_{stamp}_{i}.pdf");
-            if (!File.Exists(candidate)) return candidate;
-        }
-        return Path.Combine(dir, $"{baseName}_{stamp}_{Guid.NewGuid():N}.pdf");
     }
 
     internal static void TryDelete(string path)

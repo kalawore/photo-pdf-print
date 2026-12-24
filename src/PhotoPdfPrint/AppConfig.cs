@@ -20,10 +20,13 @@ internal sealed class AppConfig
     public int JpegQuality { get; set; } = DefaultQuality;
 
     /// <summary>
-    /// Output folder. Empty means the default behaviour: save next to the source file when it can be located,
-    /// otherwise fall back to "Documents\Photo PDF Print". A non-empty value is a fixed folder.
+    /// Folder the "save as" window opens in. Empty means automatic: the folder of the last manual save,
+    /// falling back to "Documents\Photo PDF Print". A non-empty value is a folder pinned in settings.
     /// </summary>
-    public string OutputDir { get; set; } = "";
+    public string SaveDialogDir { get; set; } = "";
+
+    /// <summary>Folder of the most recent manual save; remembered automatically and only used while SaveDialogDir is empty.</summary>
+    public string LastSaveDir { get; set; } = "";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -36,11 +39,18 @@ internal sealed class AppConfig
     {
         Dpi = Math.Clamp(Dpi, MinDpi, MaxDpi);
         JpegQuality = Math.Clamp(JpegQuality, MinQuality, MaxQuality);
-        OutputDir = (OutputDir ?? "").Trim();
+        SaveDialogDir = (SaveDialogDir ?? "").Trim();
+        LastSaveDir = (LastSaveDir ?? "").Trim();
         return this;
     }
 
-    public AppConfig Clone() => new() { Dpi = Dpi, JpegQuality = JpegQuality, OutputDir = OutputDir };
+    public AppConfig Clone() => new()
+    {
+        Dpi = Dpi,
+        JpegQuality = JpegQuality,
+        SaveDialogDir = SaveDialogDir,
+        LastSaveDir = LastSaveDir,
+    };
 
     public static AppConfig CreateDefault() => new AppConfig().Normalize();
 

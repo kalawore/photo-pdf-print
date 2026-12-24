@@ -2,25 +2,34 @@ using System.Diagnostics;
 
 namespace PhotoPdfPrint;
 
-internal sealed record JobOutcome(bool Ok, string OutputPath, int Pages, long SizeBytes, string Error);
+internal sealed record JobOutcome(bool Ok, string OutputPath, int Pages, long SizeBytes, string Error, bool Cancelled = false);
 
 /// <summary>
-/// Headless, on-demand conversion: started by the scheduled task when a print job finishes
-/// (PhotoPdfPrint.exe --process). It harvests the port file, converts it, records the result and exits.
+/// On-demand conversion started by the scheduled task when a print job finishes (PhotoPdfPrint.exe --process).
+/// For every harvested job it shows the save window, lets the user pick the destination and writes the
+/// image-only PDF there; cancelling discards the job. It exits when no more jobs are waiting.
 /// </summary>
-internal static class Processor
+internal sealed class Processor
 {
     private const string MutexName = @"Local\PhotoPdfPrint.Processor";
+    private static readonly TimeSpan MaxLifetime = TimeSpan.FromHours(2);
 
-    public static List<JobOutcome> Run()
+    private readonly AppConfig _config;
+    private readonly bool _light;
+
+    public Processor(AppConfig config, bool light)
+    {
+        _config = config;
+        _light = light;
+    }
+
+    public async Task<List<JobOutcome>> RunAsync()
     {
         var outcomes = new List<JobOutcome>();
         try
         {
             AppPaths.EnsureDirs();
-            Logger.Init();
-            AppConfig config = AppConfig.Load();
-            Logger.Info($"Processor started (dpi={config.Dpi}, quality={config.JpegQuality}, output='{(string.IsNullOrEmpty(config.OutputDir) ? "<follow-source>" : config.OutputDir)}').");
+            Logger.Info($"Processor started (dpi={_config.Dpi}, quality={_config.JpegQuality}, saveDir='{_config.SaveDialogDir}', lastSaveDir='{_config.LastSaveDir}').");
 
             using var mutex = new Mutex(false, MutexName);
             bool acquired;
@@ -41,11 +50,11 @@ internal static class Processor
             try
             {
                 var sw = Stopwatch.StartNew();
-                while (sw.Elapsed < TimeSpan.FromMinutes(15))
+                while (sw.Elapsed < MaxLifetime)
                 {
                     string? job = HarvestOne() ?? TakeLeftover();
                     if (job == null) break;
-                    outcomes.Add(ProcessJob(job, config));
+                    outcomes.Add(await ProcessJobAsync(job));
                 }
                 Logger.Info($"Processor finished, {outcomes.Count} job(s) handled in {sw.ElapsedMilliseconds} ms.");
             }
@@ -109,28 +118,46 @@ internal static class Processor
         }
     }
 
-    private static JobOutcome ProcessJob(string jobPath, AppConfig config)
+    private async Task<JobOutcome> ProcessJobAsync(string jobPath)
     {
         try
         {
-            ConvertResult result = Task.Run(() => ImagePdfConverter.ConvertAsync(jobPath, config)).GetAwaiter().GetResult();
-            Logger.Info($"Saved '{result.OutputPath}' ({result.Pages} pages, {result.SizeBytes} bytes, {result.Seconds:0.00}s, title='{result.Title}')");
-            LastSavedStore.Save(new LastSavedInfo
+            string title = PdfTitleReader.TryReadTitle(jobPath) ?? "";
+            string suggested = TitleCleaner.BuildSuggestedFileName(title, DateTime.Now);
+            string initialFolder = AppPaths.ResolveSaveFolder(_config);
+            Logger.Info($"Job '{Path.GetFileName(jobPath)}' title='{title}' -> save window (suggested='{suggested}', folder='{initialFolder}')");
+
+            var window = new SaveWindow(_light, _config, jobPath, suggested, initialFolder);
+            bool? result = window.ShowDialog();
+
+            if (result == true && window.ResultDocument is { } doc && !string.IsNullOrEmpty(window.ResultPath))
             {
-                SavedAt = DateTimeOffset.Now,
-                Ok = true,
-                FileName = Path.GetFileName(result.OutputPath),
-                OutputPath = result.OutputPath,
-                Pages = result.Pages,
-                SizeBytes = result.SizeBytes,
-                Message = "",
-            });
-            return new JobOutcome(true, result.OutputPath, result.Pages, result.SizeBytes, "");
+                string path = window.ResultPath;
+                long size = 0;
+                try { size = new FileInfo(path).Length; } catch { /* ignore */ }
+                Logger.Info($"Saved '{path}' ({doc.Pages.Count} pages, {size} bytes, title='{doc.Title}')");
+
+                LastSavedStore.Save(new LastSavedInfo
+                {
+                    SavedAt = DateTimeOffset.Now,
+                    Ok = true,
+                    FileName = Path.GetFileName(path),
+                    OutputPath = path,
+                    Pages = doc.Pages.Count,
+                    SizeBytes = size,
+                    Message = "",
+                });
+                RememberFolder(Path.GetDirectoryName(path));
+                return new JobOutcome(true, path, doc.Pages.Count, size, "");
+            }
+
+            Logger.Info("Save window closed without saving; print job discarded.");
+            return new JobOutcome(false, "", 0, 0, "", Cancelled: true);
         }
         catch (Exception ex)
         {
-            Logger.Error($"Conversion failed for {Path.GetFileName(jobPath)}", ex);
-            string message = Describe(ex);
+            Logger.Error($"Processing job {Path.GetFileName(jobPath)} failed", ex);
+            string message = ErrorText.Describe(ex);
             LastSavedStore.Save(new LastSavedInfo
             {
                 SavedAt = DateTimeOffset.Now,
@@ -145,13 +172,24 @@ internal static class Processor
         }
     }
 
-    private static string Describe(Exception ex)
+    /// <summary>Remembers the folder the user just saved to, so the next save window opens there by default.</summary>
+    private void RememberFolder(string? folder)
     {
-        string msg = ex.Message;
-        if (string.IsNullOrWhiteSpace(msg)) msg = ex.GetType().Name;
-        // WinRT errors often carry only an HRESULT with English text; add a friendly hint for corrupt input
-        if (ex is InvalidDataException || ex.HResult != 0)
-            return "无法把该打印任务转换为图片 PDF（打印数据可能不完整，或页面过大）";
-        return msg;
+        string? normalized = AppPaths.NormalizeFolder(folder);
+        if (normalized == null) return;
+        _config.LastSaveDir = normalized;
+        try
+        {
+            AppConfig latest = AppConfig.Load();
+            if (!string.Equals(latest.LastSaveDir, normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                latest.LastSaveDir = normalized;
+                AppConfig.Save(latest);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn("Remembering save folder failed: " + ex.Message);
+        }
     }
 }

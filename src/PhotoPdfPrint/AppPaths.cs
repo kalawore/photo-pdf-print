@@ -21,7 +21,7 @@ internal static class AppPaths
     public static string ConfigFile => Path.Combine(BaseDir, "config.json");
     public static string LastSavedFile => Path.Combine(BaseDir, "last-saved.json");
 
-    /// <summary>Default / fallback output folder: "Documents\Photo PDF Print".</summary>
+    /// <summary>Default folder for the save window: "Documents\Photo PDF Print".</summary>
     public static string DefaultOutputDir { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), DefaultOutputFolderName);
 
@@ -34,6 +34,18 @@ internal static class AppPaths
     }
 
     public static void EnsureDefaultOutputDir() => Directory.CreateDirectory(DefaultOutputDir);
+
+    /// <summary>
+    /// Folder the save window should open in: the folder pinned in settings, otherwise the folder of the
+    /// last manual save, otherwise Documents\Photo PDF Print.
+    /// </summary>
+    public static string ResolveSaveFolder(AppConfig config)
+    {
+        if (NormalizeFolder(config.SaveDialogDir) is string pinned && Directory.Exists(pinned)) return pinned;
+        if (NormalizeFolder(config.LastSaveDir) is string last && Directory.Exists(last)) return last;
+        try { Directory.CreateDirectory(DefaultOutputDir); } catch { /* ignore */ }
+        return DefaultOutputDir;
+    }
 
     /// <summary>Expands environment variables and normalises a user supplied folder; returns null when unusable.</summary>
     public static string? NormalizeFolder(string? folder)

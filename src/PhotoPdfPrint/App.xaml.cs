@@ -79,21 +79,38 @@ public partial class App : Application
         window.Show();
     }
 
-    /// <summary>Headless on-demand conversion, started by the scheduled task when a print job finishes.</summary>
-    private void RunProcessMode()
+    /// <summary>On-demand conversion started by the scheduled task when a print job finishes.</summary>
+    private async void RunProcessMode()
     {
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         AppPaths.EnsureDirs();
         Logger.Init();
 
-        var outcomes = Processor.Run();
-        if (outcomes.Count == 0)
+        bool light = ThemeHelper.IsLightTheme();
+        Color accent = ThemeHelper.GetAccentColor();
+        ThemeHelper.ApplyResources(Resources, light, accent);
+
+        List<JobOutcome> outcomes;
+        try
         {
+            var processor = new Processor(AppConfig.Load(), light);
+            outcomes = await processor.RunAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("Process mode crashed", ex);
+            outcomes = new List<JobOutcome> { new(false, "", 0, 0, ErrorText.Describe(ex)) };
+        }
+
+        JobOutcome? last = outcomes.LastOrDefault(o => !o.Cancelled);
+        if (last == null)
+        {
+            // nothing to do, or the user cancelled the save window: exit silently
+            Notifier.Dispose();
             Shutdown(0);
             return;
         }
 
-        JobOutcome last = outcomes[^1];
         if (last.Ok)
         {
             Notifier.Show("Photo PDF Print",

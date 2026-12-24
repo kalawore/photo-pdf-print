@@ -74,6 +74,7 @@ internal static class ThemeHelper
         Color controlFill, controlStroke, controlHover, controlPressed;
         Color accentHover, accentPressed, accentText, accentSubtle, success, danger;
         Color successBg, successStroke, successText, errorBg, errorStroke, errorText, errorIcon;
+        Color warningBg, warningStroke, warningText;
         Color sliderTrack, thumbOuter, thumbStroke, titleHover, pillSuccessBg, pillSuccessText, pillErrorBg, pillErrorText;
 
         if (light)
@@ -103,6 +104,9 @@ internal static class ThemeHelper
             errorStroke = Hex(0xF1A7AD);
             errorText = Hex(0xA4262C);
             errorIcon = Hex(0xC42B1C);
+            warningBg = Hex(0xFFF4CE);
+            warningStroke = Hex(0xF0CE73);
+            warningText = Hex(0x8A5300);
             sliderTrack = Argb(0x66000000);
             thumbOuter = Colors.White;
             thumbStroke = Argb(0x1F000000);
@@ -139,6 +143,9 @@ internal static class ThemeHelper
             errorStroke = Hex(0x7A3533);
             errorText = Hex(0xFFB3B3);
             errorIcon = Hex(0xFF8A8A);
+            warningBg = Hex(0x433519);
+            warningStroke = Hex(0x6B5A2B);
+            warningText = Hex(0xF5D28A);
             sliderTrack = Argb(0x4DFFFFFF);
             thumbOuter = Hex(0x3B3B3B);
             thumbStroke = Argb(0x33FFFFFF);
@@ -181,6 +188,9 @@ internal static class ThemeHelper
         Put("ErrorStroke", errorStroke);
         Put("ErrorText", errorText);
         Put("ErrorIcon", errorIcon);
+        Put("WarningBackground", warningBg);
+        Put("WarningStroke", warningStroke);
+        Put("WarningText", warningText);
         Put("SliderTrack", sliderTrack);
         Put("ThumbOuter", thumbOuter);
         Put("ThumbStroke", thumbStroke);
